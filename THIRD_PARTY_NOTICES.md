@@ -2,7 +2,7 @@
 
 ## Go 运行依赖
 
-- `github.com/thingspanel/device-connector-sdk-go v1.1.0`，ThingsPanel Device Connector SDK。Apache-2.0；官方追溯授权覆盖 v1.1.0，见 `licenses/device-connector-sdk-go/`。
+- `github.com/thingspanel/device-connector-sdk-go v1.1.0`，ThingsPanel Device Connector SDK。Apache-2.0；官方追溯授权覆盖v1.1.0，原文见licenses/device-connector-sdk-go/。
 - `github.com/eclipse/paho.mqtt.golang v1.5.0`，EPL-2.0 / EDL-1.0。
 - 间接依赖版本见 `go.mod` 和 `go.sum`。没有将 XKNX 作为依赖。
 

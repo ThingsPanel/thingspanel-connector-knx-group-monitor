@@ -16,16 +16,18 @@ import (
 )
 
 type handler struct {
-	info      sdk.ConnectorInfo
-	mu        sync.RWMutex
-	bound     map[string]map[string]any // platform device ID -> merged service and device config
-	tokens    map[string]string
-	clients   map[string]mqtt.Client
-	reconcile chan struct{}
+	controlMu    sync.Mutex
+	seenCommands map[string]bool
+	info         sdk.ConnectorInfo
+	mu           sync.RWMutex
+	bound        map[string]map[string]any // platform device ID -> merged service and device config
+	tokens       map[string]string
+	clients      map[string]mqtt.Client
+	reconcile    chan struct{}
 }
 
 func newHandler(info sdk.ConnectorInfo) *handler {
-	return &handler{info: info, bound: map[string]map[string]any{}, tokens: map[string]string{}, clients: map[string]mqtt.Client{}, reconcile: make(chan struct{}, 1)}
+	return &handler{info: info, seenCommands: map[string]bool{}, bound: map[string]map[string]any{}, tokens: map[string]string{}, clients: map[string]mqtt.Client{}, reconcile: make(chan struct{}, 1)}
 }
 
 func (h *handler) FormConfigFor(ctx context.Context, req sdk.FormConfigRequest) (sdk.FormConfig, error) {
@@ -98,6 +100,10 @@ func (h *handler) OnDeviceAdd(_ context.Context, req sdk.DeviceAddRequest) error
 func (h *handler) OnConfigUpdate(_ context.Context, req sdk.ConfigUpdateRequest) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if c := h.clients[req.DeviceID]; c != nil {
+		c.Disconnect(250)
+	}
+	delete(h.clients, req.DeviceID)
 	h.bound[req.DeviceID] = clone(req.DeviceConfig)
 	return nil
 }
@@ -261,6 +267,7 @@ func (h *handler) mqttClient(deviceID, token string) mqtt.Client {
 		return nil
 	}
 	h.clients[deviceID] = c
+	go h.subscribeControl(c, deviceID, clone(h.bound[deviceID]))
 	return c
 }
 

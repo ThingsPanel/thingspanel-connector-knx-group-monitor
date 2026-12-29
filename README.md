@@ -1,6 +1,6 @@
-# ThingsPanel KNX 组地址只读监测
+# ThingsPanel KNX 组地址监测与控制
 
-连接器按明确配置的 KNX 组地址定期发送 GroupValueRead，并将返回的组值作为设备遥测上报。它面向通过 KNXnet/IP tunneling 暴露的反馈对象，不会自动猜测 ETS 点表，也不提供灯光控制或场景操作。
+连接器按明确配置的 KNX 组地址定期发送 GroupValueRead，并将返回的组值作为设备遥测上报。它面向通过 KNXnet/IP tunneling 暴露的反馈对象，不会自动猜测 ETS 点表，控制须在接入点显式授权。
 
 ## 支持范围
 
@@ -9,7 +9,7 @@
 | 传输 | KNXnet/IP IPv4 tunneling，默认 UDP 3671 |
 | 组地址 | ETS 三层地址，例如 `1/0/1`，需在接入点配置 |
 | DPT | `1.001` 开关、`5.001` 百分比、`9.001` 二字节浮点、`14.056` IEEE 754 浮点 |
-| 操作 | 只读 GroupValueRead 和组响应解析 |
+| 操作 | GroupValueRead、授权的 GroupValueWrite 与独立反馈回读 |
 | 设备发现 | 按已配置组地址生成连接器设备，发现不扫描 KNX 总线 |
 
 亮度点需配置实际反馈地址和 `5.001`。若某组对象没有配置读取响应，连接器会报读取失败。收到的值对应 ETS 点表类型，连接器不会推断字段的业务单位或设备含义。
@@ -48,24 +48,17 @@
 ## 安全和运行边界
 
 - 当前实现未支持 KNX Secure，不能用于要求 Secure 的网关或组通信。
-- 连接器只发送读请求，不写开关、亮度、模式或场景。
+- 默认关闭写入。授权后支持开关、绝对亮度与设定温度，场景尚未实现。
 - 仅支持 IPv4 tunneling。没有实现 KNX 多播路由或总线扫描。
 - 每个组地址单独建立隧道读取。大量点位部署前需验证轮询周期和网关并发承载。
 - 只配置经授权的组地址。应在网络侧限制连接器到 KNX 网关的访问范围。
 - 真实设备、真实点表和平台安装是否兼容，需要在项目环境独立验收。
 
-## 本地测试
-
-运行 Go 单元测试和静态检查。
+## 开发检查
 
 ```sh
-GOMAXPROCS=2 go test -count=1 -p 2 ./...
-go vet ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/knx-group-monitor .
+go test ./...
 ```
-
-
-
 
 ## 排障
 
@@ -78,3 +71,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/knx-group-monitor .
 ## 许可和依赖
 
 本目录新增代码按 MIT 许可发布，见 `LICENSE`。Go SDK `github.com/thingspanel/device-connector-sdk-go v1.1.0` 和 Paho MQTT `v1.5.0` 的精确版本记录于 `go.mod`、`go.sum`。第三方依赖和上游参考记录见 `THIRD_PARTY_NOTICES.md`。
+
+## 授权控制
+
+接入点设置 `enable_control=true`，并为每个可控点配置 `write_address`。原 `address` 是独立反馈组地址，两者必须不同。绑定设备后，命令发送到 `plugin/knx-group-monitor/devices/command/<device_number>/<message_id>`，响应主题为 `devices/command/response/<message_id>`。响应 `result=0` 表示反馈读回匹配，`result=1` 表示失败或未确认。命令格式为 `{"method":"set_switch","params":{"value":true}}`。
+
+支持方法 `set_switch`（DPT 1.001，布尔值）、`set_brightness`（DPT 5.001，0 到 100）、`set_temperature`（DPT 9.001，5 到 35 摄氏度）。温度区间是本插件控制范围，亮度和温度按照 DPT 可表达精度量化后比较反馈。命令不能携带组地址。进程内重复消息 ID、保留消息、未授权和过期绑定会被拒绝，重启后的消息 ID 去重不持久化。

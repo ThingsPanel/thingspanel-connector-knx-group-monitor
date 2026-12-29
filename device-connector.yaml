@@ -2,11 +2,11 @@ apiVersion: device-connector/v1alpha1
 kind: DeviceConnectorManifest
 metadata:
   name: knx-group-monitor
-  displayName: "KNX 组地址只读监测"
+  displayName: "KNX监测与授权控制"
   connectorKey: knx-group-monitor
-  version: "0.1.0"
+  version: "1.1.0"
 spec:
-  image: knx-group-monitor:0.1.0
+  image: ghcr.io/thingspanel/thingspanel-connector-knx-group-monitor:1.1.0
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/knx-group-monitor/"

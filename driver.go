@@ -27,9 +27,10 @@ const (
 )
 
 type groupPoint struct {
-	Address string `json:"address"`
-	Name    string `json:"name"`
-	DPT     string `json:"dpt"`
+	Address      string `json:"address"`
+	WriteAddress string `json:"write_address"`
+	Name         string `json:"name"`
+	DPT          string `json:"dpt"`
 }
 type knxConfig struct {
 	host     string
@@ -40,12 +41,13 @@ type knxConfig struct {
 }
 
 func Schema() map[string]any {
-	return map[string]any{"type": "object", "title": "KNXnet/IP 只读接入点", "required": []string{"gateway_host", "source_id", "group_points"}, "properties": map[string]any{
-		"gateway_host": map[string]any{"type": "string", "title": "KNXnet/IP 网关地址"},
-		"gateway_port": map[string]any{"type": "integer", "title": "KNXnet/IP 端口", "default": 3671, "minimum": 1, "maximum": 65535},
-		"source_id":    map[string]any{"type": "string", "title": "接入点唯一编号"},
-		"timeout_ms":   map[string]any{"type": "integer", "title": "每点读取超时（毫秒）", "default": 1500, "minimum": 100, "maximum": 10000},
-		"group_points": map[string]any{"type": "array", "title": "ETS 组地址点表（JSON）", "description": "每项包含 address（例如 1/0/1）、name、dpt（1.001、5.001、9.001 或 14.056）"},
+	return map[string]any{"type": "object", "title": "KNXnet/IP 接入点", "required": []string{"gateway_host", "source_id", "group_points"}, "properties": map[string]any{
+		"enable_control": map[string]any{"type": "boolean", "default": false, "title": "明确授权组写入"},
+		"gateway_host":   map[string]any{"type": "string", "title": "KNXnet/IP 网关地址"},
+		"gateway_port":   map[string]any{"type": "integer", "title": "KNXnet/IP 端口", "default": 3671, "minimum": 1, "maximum": 65535},
+		"source_id":      map[string]any{"type": "string", "title": "接入点唯一编号"},
+		"timeout_ms":     map[string]any{"type": "integer", "title": "每点读取超时（毫秒）", "default": 1500, "minimum": 100, "maximum": 10000},
+		"group_points":   map[string]any{"type": "array", "title": "ETS 组地址点表（JSON）", "description": "每项包含 address（例如 1/0/1）、name、dpt（1.001、5.001、9.001 或 14.056）"},
 	}}
 }
 
@@ -187,6 +189,9 @@ func readFrame(c net.Conn, deadline time.Time) (uint16, []byte, error) {
 }
 
 func readGroupValue(ctx context.Context, cfg knxConfig, p groupPoint) ([]byte, error) {
+	return exchangeGroup(ctx, cfg, p, nil)
+}
+func exchangeGroup(ctx context.Context, cfg knxConfig, p groupPoint, write []byte) ([]byte, error) {
 	remote := net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
 	dialer := net.Dialer{Timeout: cfg.timeout}
 	conn, e := dialer.DialContext(ctx, "udp", remote)
@@ -248,6 +253,10 @@ func readGroupValue(ctx context.Context, cfg knxConfig, p groupPoint) ([]byte, e
 	binary.BigEndian.PutUint16(cemi[6:8], ga)
 	cemi[8] = byte(len(cemi) - 10)
 	cemi[9] = 0x00 // GroupValueRead APCI
+	if write != nil {
+		cemi = append(cemi[:9], write...)
+		cemi[8] = byte(len(write) - 1)
+	}
 	payloadOut := append([]byte{channel, 0, 0}, cemi...)
 	if e = writeFrame(conn, knxFrame(serviceTunnelingRequest, payloadOut)); e != nil {
 		return nil, e
@@ -256,6 +265,12 @@ func readGroupValue(ctx context.Context, cfg knxConfig, p groupPoint) ([]byte, e
 		svc, payload, e = readFrame(conn, deadline)
 		if e != nil {
 			return nil, fmt.Errorf("wait group response: %w", e)
+		}
+		if write != nil && svc == serviceTunnelingAck {
+			if len(payload) != 3 || payload[0] != channel || payload[2] != 0 {
+				return nil, errors.New("write tunnel ACK rejected")
+			}
+			return nil, nil
 		}
 		if svc != serviceTunnelingRequest || len(payload) < 9 {
 			continue
@@ -313,7 +328,7 @@ func decodeDPT(dpt string, b []byte) (any, error) {
 		if hi&0x80 != 0 {
 			mant -= 2048
 		}
-		return float64(mant<<((hi>>3)&0x0f)) * 0.01, nil
+		return float64(int64(mant)<<((hi>>3)&0x0f)) * 0.01, nil
 	case "14.056":
 		if len(b) < 5 {
 			return nil, errors.New("DPT 14.056 payload too short")
