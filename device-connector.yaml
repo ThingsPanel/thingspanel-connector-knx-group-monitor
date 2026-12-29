@@ -4,9 +4,9 @@ metadata:
   name: knx-group-monitor
   displayName: "KNX监测与授权控制"
   connectorKey: knx-group-monitor
-  version: "1.1.0"
+  version: "1.1.1"
 spec:
-  image: ghcr.io/thingspanel/thingspanel-connector-knx-group-monitor:1.1.0
+  image: ghcr.io/thingspanel/thingspanel-connector-knx-group-monitor:1.1.1
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/knx-group-monitor/"

@@ -54,6 +54,8 @@
     "licenses/golang.org_x_text@v0.16.0/LICENSE",
     "licenses/golang.org_x_text@v0.16.0/PATENTS",
     "main.go",
+    "protocol-tests/e2e.py",
+    "protocol-tests/sim.py",
     "reconcile.go",
     "runtime.go"
   ]

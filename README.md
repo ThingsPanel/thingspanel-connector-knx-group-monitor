@@ -77,3 +77,25 @@ go test ./...
 接入点设置 `enable_control=true`，并为每个可控点配置 `write_address`。原 `address` 是独立反馈组地址，两者必须不同。绑定设备后，命令发送到 `plugin/knx-group-monitor/devices/command/<device_number>/<message_id>`，响应主题为 `devices/command/response/<message_id>`。响应 `result=0` 表示反馈读回匹配，`result=1` 表示失败或未确认。命令格式为 `{"method":"set_switch","params":{"value":true}}`。
 
 支持方法 `set_switch`（DPT 1.001，布尔值）、`set_brightness`（DPT 5.001，0 到 100）、`set_temperature`（DPT 9.001，5 到 35 摄氏度）。温度区间是本插件控制范围，亮度和温度按照 DPT 可表达精度量化后比较反馈。命令不能携带组地址。进程内重复消息 ID、保留消息、未授权和过期绑定会被拒绝，重启后的消息 ID 去重不持久化。
+
+## 1.1.1 网关连接配置
+
+
+网关须支持普通 IPv4 UDP tunneling，允许 CONNECT_RESPONSE 返回的数据端点双向 UDP 通信。连接器保留已声明的本地 HPAI，按网关返回的数据端点发送四字节连接头报文，校验 ACK 通道、序号与状态。当前不提供 NAT 外部地址配置，部署时应保证网关可以直接访问连接器的本地 UDP 端点。
+
+在 ETS 中为状态反馈对象启用读取响应，并核对可用的隧道个体地址。控制示例将 `write_address=1/1/1` 对应执行器写对象、`address=1/0/1` 对应独立状态反馈对象，DPT 为 `1.001`，同时设置 `enable_control=true`。组地址必须按项目 ETS 工程替换。UDP 丢包或错误 ACK 会报错，目前没有自动重发。
+```json
+{"gateway_host":"192.0.2.10","gateway_port":3671,"source_id":"floor1","enable_control":true,"group_points":[{"address":"1/0/1","write_address":"1/1/1","name":"灯光反馈","dpt":"1.001"}]}
+```
+
+### 独立协议校验
+
+仅供开发测试使用。安装 Python 3.12、Go 和 Mosquitto（含命令行客户端），在仓库根目录执行下列命令。测试通过本地网关发送和回读，并使用 [XKNX](https://github.com/XKNX/xknx) 独立解析 KNXnet/IP 数据报和 cEMI 报文。XKNX 不随连接器分发。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install xknx==3.11.0
+for dpt in 1.001 5.001 9.001; do
+  SIM_PYTHON="$PWD/.venv/bin/python" XKNX_VERIFY=1 TEST_DPT="$dpt" python3 -B protocol-tests/e2e.py
+done
+```

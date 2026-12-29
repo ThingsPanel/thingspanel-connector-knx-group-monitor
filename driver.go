@@ -192,13 +192,23 @@ func readGroupValue(ctx context.Context, cfg knxConfig, p groupPoint) ([]byte, e
 	return exchangeGroup(ctx, cfg, p, nil)
 }
 func exchangeGroup(ctx context.Context, cfg knxConfig, p groupPoint, write []byte) ([]byte, error) {
-	remote := net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
-	dialer := net.Dialer{Timeout: cfg.timeout}
-	conn, e := dialer.DialContext(ctx, "udp", remote)
+	remote, e := net.ResolveUDPAddr("udp4", net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port)))
 	if e != nil {
 		return nil, e
 	}
-	defer conn.Close()
+	route, e := net.DialUDP("udp4", nil, remote)
+	if e != nil {
+		return nil, e
+	}
+	localIP := route.LocalAddr().(*net.UDPAddr).IP
+	route.Close()
+	udp, e := net.ListenUDP("udp4", &net.UDPAddr{IP: localIP})
+	if e != nil {
+		return nil, e
+	}
+	defer udp.Close()
+	conn := &endpointConn{UDPConn: udp, remote: remote}
+	controlEndpoint := remote
 	deadline := time.Now().Add(cfg.timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
@@ -228,17 +238,30 @@ func exchangeGroup(ctx context.Context, cfg knxConfig, p groupPoint, write []byt
 	if e != nil {
 		return nil, fmt.Errorf("connect response: %w", e)
 	}
-	if svc != serviceConnectResponse || len(payload) < 14 || payload[1] != 0 {
+	if svc != serviceConnectResponse || len(payload) != 14 || payload[1] != 0 {
 		return nil, fmt.Errorf("KNX gateway refused tunneling (service 0x%04x)", svc)
 	}
 	channel := payload[0]
 	individualAddress := uint16(0)
-	if len(payload) >= 15 && payload[10] == 4 {
-		individualAddress = binary.BigEndian.Uint16(payload[13:15])
+	if payload[10] != 4 || payload[11] != 4 {
+		return nil, errors.New("invalid tunneling CRD")
 	}
-	dataEP := payload[2:10]
+	individualAddress = binary.BigEndian.Uint16(payload[12:14])
+	if payload[2] != 8 || payload[3] != 1 {
+		return nil, errors.New("invalid data HPAI")
+	}
+	dataIP := net.IP(payload[4:8])
+	dataPort := int(binary.BigEndian.Uint16(payload[8:10]))
+	if dataIP.IsUnspecified() {
+		dataIP = controlEndpoint.IP
+	}
+	if dataPort == 0 {
+		dataPort = controlEndpoint.Port
+	}
+	conn.remote = &net.UDPAddr{IP: dataIP, Port: dataPort}
 	defer func() {
-		_ = writeFrame(conn, knxFrame(serviceDisconnectRequest, append([]byte{channel, 0}, dataEP...)))
+		body := append([]byte{channel, 0}, req[:8]...)
+		_, _ = udp.WriteToUDP(knxFrame(serviceDisconnectRequest, body), controlEndpoint)
 	}()
 	ga, e := encodeGroupAddress(p.Address)
 	if e != nil {
@@ -257,43 +280,76 @@ func exchangeGroup(ctx context.Context, cfg knxConfig, p groupPoint, write []byt
 		cemi = append(cemi[:9], write...)
 		cemi[8] = byte(len(write) - 1)
 	}
-	payloadOut := append([]byte{channel, 0, 0}, cemi...)
+	payloadOut := append([]byte{4, channel, 0, 0}, cemi...)
 	if e = writeFrame(conn, knxFrame(serviceTunnelingRequest, payloadOut)); e != nil {
 		return nil, e
 	}
+	acked := false
+	expectedSequence := byte(0)
 	for {
 		svc, payload, e = readFrame(conn, deadline)
 		if e != nil {
 			return nil, fmt.Errorf("wait group response: %w", e)
 		}
-		if write != nil && svc == serviceTunnelingAck {
-			if len(payload) != 3 || payload[0] != channel || payload[2] != 0 {
-				return nil, errors.New("write tunnel ACK rejected")
+		if svc == serviceTunnelingAck {
+			if len(payload) != 4 || payload[0] != 4 || payload[1] != channel || payload[2] != 0 || payload[3] != 0 {
+				return nil, errors.New("tunneling ACK channel, sequence or status invalid")
 			}
-			return nil, nil
-		}
-		if svc != serviceTunnelingRequest || len(payload) < 9 {
+			acked = true
+			if write != nil {
+				return nil, nil
+			}
 			continue
 		}
-		_ = writeFrame(conn, knxFrame(serviceTunnelingAck, []byte{payload[0], payload[1], 0}))
-		msg := payload[3:]
-		if len(msg) < 10 || msg[0] != 0x29 && msg[0] != 0x2e {
+		if svc != serviceTunnelingRequest {
 			continue
 		}
-		dst := binary.BigEndian.Uint16(msg[6:8])
-		if dst != ga {
+		if len(payload) < 4 || payload[0] != 4 || payload[1] != channel || payload[3] != 0 {
+			return nil, errors.New("invalid tunneling request header")
+		}
+		sequence := payload[2]
+		if sequence != expectedSequence {
+			if expectedSequence > 0 && sequence == expectedSequence-1 {
+				_ = writeFrame(conn, knxFrame(serviceTunnelingAck, []byte{4, channel, sequence, 0}))
+				continue
+			}
+			return nil, errors.New("unexpected inbound sequence")
+		}
+		if e = writeFrame(conn, knxFrame(serviceTunnelingAck, []byte{4, channel, sequence, 0})); e != nil {
+			return nil, e
+		}
+		expectedSequence++
+		msg := payload[4:]
+		if len(msg) < 2 {
 			continue
 		}
-		n := int(msg[8])
-		if n+9 >= len(msg) {
+		offset := 2 + int(msg[1])
+		if len(msg) < offset+9 {
 			continue
 		}
-		apci := uint16(msg[9]&0x03)<<8 | uint16(msg[10]&0xc0)
-		if apci != 0x40 && apci != 0x80 {
+		msg = append([]byte{msg[0], 0}, msg[offset:]...)
+		if msg[0] != 0x29 {
 			continue
+		}
+		if msg[3]&0x80 == 0 {
+			continue
+		}
+		if binary.BigEndian.Uint16(msg[6:8]) != ga {
+			continue
+		}
+		if int(msg[8])+10 != len(msg) {
+			return nil, errors.New("invalid cEMI APDU length")
+		}
+		apci := uint16(msg[9]&3)<<8 | uint16(msg[10]&0xc0)
+		if apci != 0x40 {
+			continue
+		}
+		if !acked {
+			return nil, errors.New("group response arrived before request ACK")
 		}
 		return append([]byte(nil), msg[9:]...), nil
 	}
+
 }
 func adataLen(string) int { return 11 }
 func writeFrame(c net.Conn, b []byte) error {
@@ -352,4 +408,23 @@ func readFull(c net.Conn, b []byte) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// endpointConn preserves the advertised local UDP endpoint while switching to the returned data HPAI.
+type endpointConn struct {
+	*net.UDPConn
+	remote *net.UDPAddr
+}
+
+func (c *endpointConn) Write(b []byte) (int, error) { return c.WriteToUDP(b, c.remote) }
+func (c *endpointConn) Read(b []byte) (int, error) {
+	for {
+		n, peer, e := c.ReadFromUDP(b)
+		if e != nil {
+			return n, e
+		}
+		if peer.IP.Equal(c.remote.IP) && peer.Port == c.remote.Port {
+			return n, nil
+		}
+	}
 }
